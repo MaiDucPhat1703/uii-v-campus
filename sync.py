@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 
 ROOMS = ['V051', 'V052', 'V053', 'V054']
+EXTRA_ROOMS = ['B1-305', 'B1-306', 'ISCM StudioLab']
 NOW = dt.datetime.now(ZoneInfo('Asia/Ho_Chi_Minh'))
 THROUGH = min(NOW.date(), dt.date(2026, 12, 31))
 URL = 'https://uiischedule.ueh.edu.vn/?' + urllib.parse.urlencode({
@@ -74,8 +75,11 @@ def extract(html):
         start = dt.datetime.strptime(heading.get_text(strip=True).split(' - ')[0], '%a, %d %b %y').date()
         for room in week.select('.room-container'):
             name = room.find(recursive=False).get_text(strip=True)
-            match = re.match(r'V05[1-4]', name)
+            match = re.match(r'V05[1-4]|B1-30[56]|ISCM StudioLab', name, re.IGNORECASE)
             if not match:
+                continue
+            room_code = next((r for r in ROOMS+EXTRA_ROOMS if r.casefold()==match[0].casefold()), None)
+            if not room_code:
                 continue
             for i, day in enumerate(room.select(':scope > .schedule-session')[1:]):
                 date = start + dt.timedelta(days=i)
@@ -100,12 +104,14 @@ def extract(html):
                             break
                     title = booking.get('data-title','')
                     # Export organization label and generic meeting category only; no individual identity.
-                    items[booking['data-id']] = (date.isoformat(), match[0], a, b, duration, identify(title,person), purpose(title))
+                    items[booking['data-id']] = (date.isoformat(), room_code, a, b, duration, identify(title,person), purpose(title))
     if not items:
         raise ValueError('No records; refusing to publish an empty snapshot.')
     return list(items.values())
 
 def summarize(items):
+    extra_slots = [list(x[:4]) for x in items if x[1] in EXTRA_ROOMS]
+    items = [x for x in items if x[1] in ROOMS]
     summary, rankings = {}, {}
     for year in ('2025', '2026'):
         summary[year], rankings[year] = {}, {}
@@ -124,7 +130,7 @@ def summarize(items):
             summary[year][room] = [len(records), round(total_minutes/60, 4), names, top, monthly]
             rankings[year][room] = [[name, count, round(minutes/60, 4)] for name,(count,minutes) in rank]
     return {'updated': NOW.isoformat(), 'through': THROUGH.isoformat(), 'summary': summary,
-            'rankings': rankings, 'slots': [list(x[:4])+list(x[5:]) for x in items], 'schema': 2}
+            'rankings': rankings, 'slots': [list(x[:4])+list(x[5:]) for x in items], 'extra_slots':extra_slots, 'extra_rooms':EXTRA_ROOMS, 'schema': 2}
 
 if __name__ == '__main__':
     req = urllib.request.Request(URL, headers={'User-Agent': 'UII Coworking Analytics (schedule summary)'})
