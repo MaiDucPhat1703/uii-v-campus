@@ -1,0 +1,40 @@
+name: Sync UII Schedule and publish
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: uii-v-campus-pages
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collect public schedule
+        run: |
+          python -m pip install beautifulsoup4==4.13.4
+          python sync.py
+      - name: Build static dashboard
+        run: |
+          mkdir -p site
+          cp index.html live.js data.json site/
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - name: Deploy dashboard
+        id: publish
+        uses: actions/deploy-pages@v4
