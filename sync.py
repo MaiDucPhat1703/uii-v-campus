@@ -6,6 +6,7 @@ import pathlib
 import re
 import urllib.parse
 import urllib.request
+import unicodedata
 from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
@@ -17,6 +18,48 @@ URL = 'https://uiischedule.ueh.edu.vn/?' + urllib.parse.urlencode({
     'campus': 'V - 232/6 Vo Thi Sau', 'from': '01/01/2025',
     'to': '12/31/2026', 'type': 'week',
 })
+UNKNOWN = 'Chưa xác định'
+GROUP_PATTERNS = [
+    ('Beloved & Beyond (B&B)', r'\b(?:b\s*&\s*b|bb|beloved\s*&\s*beyond)\b'),
+    ('Yobite', r'\byobite\b'), ('SSVN', r'\bssvn\b|\bky nang sinh ton\b'),
+    ('STEAMax', r'\bstea?max\b'), ('Behalf', r'\bbehalf\b'),
+    ('SIA & Partners', r'\bsia\b'), ('Affic AI', r'\baffic\s*ai\b'),
+    ('bacsiOi', r'\bbacsioi\b'), ('EmerGeniZ', r'\bemergeniz\b|uiixemergeniz'),
+    ('GoMeTap', r'\bgometap\b'), ('Vidimi', r'\bvidimi\b'),
+    ('Edtronaut', r'\bedtronaut\b'), ('BioWraps / S2M', r'\b(?:biowraps|s2m)\b'),
+    ('Holo Speak', r'\bholo\s*speak\b'), ('ISCM', r'\biscm\b'),
+    ('SGA', r'\bsga\b'), ('UII / USI', r'\b(?:uii|usi|sandbox|sb2025)\b'),
+]
+
+def normalize(value):
+    return ' '.join(''.join(c for c in unicodedata.normalize('NFD',value.lower()) if unicodedata.category(c) != 'Mn').split())
+
+def identify(title, booker):
+    text = normalize(title)
+    matches = [name for name, pat in GROUP_PATTERNS if re.search(pat,text)]
+    # Program organizer is not the startup if a specific startup is named.
+    if len(matches)>1 and 'UII / USI' in matches:
+        matches.remove('UII / USI')
+    if not matches:
+        # Only exact organization names or abbreviations in the booker field.
+        matches = [name for name, pat in GROUP_PATTERNS if re.fullmatch(pat, normalize(booker))]
+    return ' + '.join(matches) if matches else UNKNOWN
+
+def purpose(title):
+    t=normalize(title)
+    for label, pattern in [
+        ('Livestream / quay video', r'liv[e]?t?stream|quay|video|chup hinh|livestream'),
+        ('Tuyển dụng / phỏng vấn', r'interview|phong van|tuyen dung'),
+        ('Đào tạo / lớp học', r'training|classes|class\b|day hoc|dao tao|workshop'),
+        ('Gặp khách hàng / đối tác', r'partner|doi tac|khach hang|client|investor|nha dau tu|don khach'),
+        ('Growth / mentoring session', r'growth session|mentoring'),
+        ('Marketing', r'\bmkt\b|marketing|smkt'), ('Vận hành', r'\bops\b'),
+        ('Business development', r'\bbd\b'), ('Ban điều hành', r'\bbod\b|co dong'),
+        ('Họp nội bộ / nhóm', r'internal|team meeting|hop noi bo|hop team|weekly meeting'),
+        ('Họp / làm việc', r'meet|hop|working|work\b'),
+    ]:
+        if re.search(pattern,t): return label
+    return 'Khác / chưa xác định'
 
 def extract(html):
     doc = BeautifulSoup(html, 'html.parser')
@@ -55,8 +98,9 @@ def extract(html):
                         if label and value and label.get_text(strip=True) == 'BOOKER':
                             person = ' '.join(value.get_text(strip=True).split()) or person
                             break
-                    # Only name in aggregate rankings; no email, phone, title or description.
-                    items[booking['data-id']] = (date.isoformat(), match[0], a, b, duration, person)
+                    title = booking.get('data-title','')
+                    # Export organization label and generic meeting category only; no individual identity.
+                    items[booking['data-id']] = (date.isoformat(), match[0], a, b, duration, identify(title,person), purpose(title))
     if not items:
         raise ValueError('No records; refusing to publish an empty snapshot.')
     return list(items.values())
@@ -65,17 +109,14 @@ def summarize(items):
     summary, rankings = {}, {}
     for year in ('2025', '2026'):
         summary[year], rankings[year] = {}, {}
-        counts_by_person = collections.Counter(x[5] for x in items if x[0].startswith(year))
-        # Anonymous labels are assigned anew in each year's snapshot, not hashes or IDs.
-        labels = {person: f'Người đặt #{i+1}' for i, (person, _) in enumerate(counts_by_person.most_common())}
         for room in ROOMS:
             records = [x for x in items if x[0].startswith(year) and x[1] == room]
             counts = collections.defaultdict(lambda: [0,0])
             monthly = [0]*12
-            for date, _, _, _, duration, person in records:
+            for date, _, _, _, duration, group, _ in records:
                 monthly[int(date[5:7])-1] += 1
-                counts[labels[person]][0] += 1
-                counts[labels[person]][1] += duration
+                counts[group][0] += 1
+                counts[group][1] += duration
             rank = sorted(counts.items(), key=lambda p: (-p[1][0], -p[1][1], p[0]))
             top = rank[0][1][0] if rank else 0
             names = ', '.join(name for name, values in rank if values[0] == top) or '—'
@@ -83,7 +124,7 @@ def summarize(items):
             summary[year][room] = [len(records), round(total_minutes/60, 4), names, top, monthly]
             rankings[year][room] = [[name, count, round(minutes/60, 4)] for name,(count,minutes) in rank]
     return {'updated': NOW.isoformat(), 'through': THROUGH.isoformat(), 'summary': summary,
-            'rankings': rankings, 'slots': [list(x[:4]) for x in items]}
+            'rankings': rankings, 'slots': [list(x[:4])+list(x[5:]) for x in items], 'schema': 2}
 
 if __name__ == '__main__':
     req = urllib.request.Request(URL, headers={'User-Agent': 'UII Coworking Analytics (schedule summary)'})
